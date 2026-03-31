@@ -3,6 +3,7 @@ mod render;
 
 use std::env;
 use std::io::{self, Write};
+use crossterm::execute;
 use std::path::{Path, PathBuf};
 
 use api::{
@@ -26,9 +27,48 @@ const DEFAULT_MAX_TOKENS: u32 = 32;
 const DEFAULT_DATE: &str = "2026-03-31";
 
 fn main() {
+    // Detect if launched by double-click (no parent console)
+    let double_click = is_double_click_launch();
+
     if let Err(error) = run() {
-        eprintln!("{error}");
+        eprintln!("\nError: {error}");
+        if double_click {
+            eprintln!("\nPress Enter to exit...");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
         std::process::exit(1);
+    }
+}
+
+fn is_double_click_launch() -> bool {
+    // On Windows, when double-clicked, the parent process is explorer.exe
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        let output = Command::new("wmic")
+            .args(["process", "where", &format!("ProcessId={}", std::process::id()), "get", "ParentProcessId"])
+            .output()
+            .ok();
+        if let Some(out) = output {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some(ppid_line) = stdout.lines().find(|l| l.trim().parse::<u32>().is_ok()) {
+                if let Ok(ppid) = ppid_line.trim().parse::<u32>() {
+                    let parent_output = Command::new("wmic")
+                        .args(["process", "where", &format!("ProcessId={ppid}"), "get", "Name"])
+                        .output()
+                        .ok();
+                    if let Some(pout) = parent_output {
+                        let pname = String::from_utf8_lossy(&pout.stdout).to_lowercase();
+                        return pname.contains("explorer");
+                    }
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
     }
 }
 
@@ -241,8 +281,26 @@ fn resume_session(session_path: &Path, command: Option<String>) {
 fn run_repl(model: String) -> Result<(), Box<dyn std::error::Error>> {
     let mut cli = LiveCli::new(model, true)?;
     let editor = input::LineEditor::new("› ");
-    println!("Rusty Claude CLI interactive mode");
+
+    // Print Weasley banner
+    let banner = r#"
+ __        __   _  __        __
+ \ \      / /__| |_\ \      / /_ _ ___ _ __
+  \ \ /\ / / _ \ '_ \ \ /\ / / _` / __| '_ \
+   \ V  V /  __/ |_) \ V  V / (_| \__ \ |_) |
+    \_/\_/ \___|_.__/ \_/\_/ \__,_|___/ .__/
+                                      |_|
+"#;
+    execute!(
+        std::io::stdout(),
+        crossterm::style::SetForegroundColor(crossterm::style::Color::Cyan),
+        crossterm::style::Print(banner),
+        crossterm::style::SetForegroundColor(crossterm::style::Color::DarkCyan),
+        crossterm::style::Print(format!("  Your personal coding companion. Model: {}\n", cli.model)),
+        crossterm::style::ResetColor
+    )?;
     println!("Type /help for commands. Shift+Enter or Ctrl+J inserts a newline.");
+    println!();
 
     while let Some(input) = editor.read_line()? {
         let trimmed = input.trim();
@@ -252,14 +310,96 @@ fn run_repl(model: String) -> Result<(), Box<dyn std::error::Error>> {
         match trimmed {
             "/exit" | "/quit" => break,
             "/help" => {
-                println!("Available commands:");
-                println!("  /help    Show help");
-                println!("  /status  Show session status");
-                println!("  /compact Compact session history");
-                println!("  /exit    Quit the REPL");
+                let cyan = crossterm::style::Color::Cyan;
+                let yellow = crossterm::style::Color::Yellow;
+                let green = crossterm::style::Color::Green;
+                let grey = crossterm::style::Color::DarkGrey;
+                let mut out = io::stdout();
+                execute!(
+                    out,
+                    crossterm::style::SetForegroundColor(cyan),
+                    crossterm::style::Print("\n╭─────────────────────────────────────────────╮\n"),
+                    crossterm::style::Print("│              Weasley CLI Help               │\n"),
+                    crossterm::style::Print("╰─────────────────────────────────────────────╯\n"),
+                    crossterm::style::ResetColor
+                )?;
+
+                execute!(out, crossterm::style::SetForegroundColor(yellow),
+                    crossterm::style::Print("\n Slash Commands:\n\n"),
+                    crossterm::style::ResetColor)?;
+
+                let commands = [
+                    ("/help",    "Show this help message"),
+                    ("/status",  "Show session status (turns, tokens, model)"),
+                    ("/compact", "Compress conversation history to save context"),
+                    ("/clear",   "Clear the screen"),
+                    ("/model",   "Show current model name"),
+                    ("/exit",    "Exit Weasley (also /quit or Ctrl+C)"),
+                ];
+                for (cmd, desc) in &commands {
+                    execute!(
+                        out,
+                        crossterm::style::SetForegroundColor(green),
+                        crossterm::style::Print(format!("   {:<10}", cmd)),
+                        crossterm::style::ResetColor,
+                        crossterm::style::SetForegroundColor(grey),
+                        crossterm::style::Print(format!("{desc}\n")),
+                        crossterm::style::ResetColor
+                    )?;
+                }
+
+                execute!(out, crossterm::style::SetForegroundColor(yellow),
+                    crossterm::style::Print("\n Keyboard Shortcuts:\n\n"),
+                    crossterm::style::ResetColor)?;
+
+                let shortcuts = [
+                    ("Enter",      "Send message"),
+                    ("Shift+Enter","Insert newline (multi-line input)"),
+                    ("Ctrl+J",     "Insert newline (alternative)"),
+                    ("Ctrl+C",     "Cancel / exit"),
+                    ("Esc",        "Clear current input"),
+                    ("← →",        "Move cursor left / right"),
+                    ("Home/End",   "Jump to start / end of input"),
+                    ("Backspace",  "Delete character before cursor"),
+                ];
+                for (key, desc) in &shortcuts {
+                    execute!(
+                        out,
+                        crossterm::style::SetForegroundColor(green),
+                        crossterm::style::Print(format!("   {:<14}", key)),
+                        crossterm::style::ResetColor,
+                        crossterm::style::SetForegroundColor(grey),
+                        crossterm::style::Print(format!("{desc}\n")),
+                        crossterm::style::ResetColor
+                    )?;
+                }
+
+                execute!(out, crossterm::style::SetForegroundColor(yellow),
+                    crossterm::style::Print("\n Tips:\n\n"),
+                    crossterm::style::ResetColor)?;
+
+                let tips = [
+                    "Just type your question and press Enter to chat",
+                    "Weasley can read files, run commands, and edit code",
+                    "Use /compact when the conversation gets long to free up context",
+                ];
+                for tip in &tips {
+                    execute!(
+                        out,
+                        crossterm::style::SetForegroundColor(grey),
+                        crossterm::style::Print(format!("   • {tip}\n")),
+                        crossterm::style::ResetColor
+                    )?;
+                }
+                println!();
             }
             "/status" => cli.print_status(),
             "/compact" => cli.compact()?,
+            "/clear" => {
+                execute!(io::stdout(), crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
+                    crossterm::cursor::MoveTo(0, 0))?;
+            }
+            "/model" => println!("Model: {}", cli.model),
             _ => cli.run_turn(trimmed)?,
         }
     }
@@ -293,7 +433,7 @@ impl LiveCli {
         let mut spinner = Spinner::new();
         let mut stdout = io::stdout();
         spinner.tick(
-            "Waiting for Claude",
+            "Weasley is thinking",
             TerminalRenderer::new().color_theme(),
             &mut stdout,
         )?;
@@ -301,7 +441,7 @@ impl LiveCli {
         match result {
             Ok(_) => {
                 spinner.finish(
-                    "Claude response complete",
+                    "Weasley response complete",
                     TerminalRenderer::new().color_theme(),
                     &mut stdout,
                 )?;
@@ -310,7 +450,7 @@ impl LiveCli {
             }
             Err(error) => {
                 spinner.fail(
-                    "Claude request failed",
+                    "Weasley request failed",
                     TerminalRenderer::new().color_theme(),
                     &mut stdout,
                 )?;
@@ -631,17 +771,17 @@ fn convert_messages(messages: &[ConversationMessage]) -> Vec<InputMessage> {
 }
 
 fn print_help() {
-    println!("rusty-claude-cli");
+    println!("weasley — Weasley CLI");
     println!();
     println!("Usage:");
-    println!("  rusty-claude-cli [--model MODEL]             Start interactive REPL");
+    println!("  weasley [--model MODEL]             Start interactive REPL");
     println!(
-        "  rusty-claude-cli [--model MODEL] prompt TEXT Send one prompt and stream the response"
+        "  weasley [--model MODEL] prompt TEXT Send one prompt and stream the response"
     );
-    println!("  rusty-claude-cli dump-manifests");
-    println!("  rusty-claude-cli bootstrap-plan");
-    println!("  rusty-claude-cli system-prompt [--cwd PATH] [--date YYYY-MM-DD]");
-    println!("  rusty-claude-cli --resume SESSION.json [/compact]");
+    println!("  weasley dump-manifests");
+    println!("  weasley bootstrap-plan");
+    println!("  weasley system-prompt [--cwd PATH] [--date YYYY-MM-DD]");
+    println!("  weasley --resume SESSION.json [/compact]");
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use std::io::{self, IsTerminal, Write};
 
 use crossterm::cursor::MoveToColumn;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::style::Print;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, Clear, ClearType};
@@ -104,7 +104,13 @@ impl LineEditor {
             return self.read_line_fallback();
         }
 
+        // On Windows, we must explicitly disable console echo before raw mode.
+        // crossterm's enable_raw_mode() does this, but when launched from
+        // a .bat file via cmd.exe, the console mode can reset between calls.
+        // We use a guard to ensure echo stays off for the entire read.
+        let _echo_guard = WindowsEchoGuard::new()?;
         enable_raw_mode()?;
+
         let mut stdout = io::stdout();
         let mut input = InputBuffer::new();
         self.redraw(&mut stdout, &input)?;
@@ -112,6 +118,12 @@ impl LineEditor {
         loop {
             let event = event::read()?;
             if let Event::Key(key) = event {
+                // On Windows cmd.exe, crossterm may emit Press and Release
+                // events but both with kind == Press on some terminals.
+                // Filter by kind to be safe.
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
                 match Self::handle_key(key, &mut input) {
                     EditorAction::Continue => self.redraw(&mut stdout, &input)?,
                     EditorAction::Submit => {
@@ -243,6 +255,71 @@ enum EditorAction {
     Continue,
     Submit,
     Cancel,
+}
+
+/// On Windows, disables ENABLE_ECHO_INPUT on the console handle.
+/// Drops automatically and restores the original mode.
+#[cfg(target_os = "windows")]
+struct WindowsEchoGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    original_mode: u32,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsEchoGuard {
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+    const ENABLE_LINE_INPUT: u32 = 0x0002;
+    const STD_INPUT_HANDLE: u32 = u32::MAX - 9; // (unsigned)-10
+
+    fn new() -> io::Result<Self> {
+        use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+
+        let handle = unsafe { GetStdHandle(Self::STD_INPUT_HANDLE) };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return Err(io::Error::new(io::ErrorKind::Other, "failed to get stdin handle"));
+        }
+
+        let mut mode: u32 = 0;
+        if unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
+            return Err(io::Error::new(io::ErrorKind::Other, "failed to get console mode"));
+        }
+
+        let original_mode = mode;
+
+        // Disable echo and line input so our raw mode redraw is the only output
+        mode &= !(Self::ENABLE_ECHO_INPUT | Self::ENABLE_LINE_INPUT);
+
+        if unsafe { SetConsoleMode(handle, mode) } == 0 {
+            return Err(io::Error::new(io::ErrorKind::Other, "failed to set console mode"));
+        }
+
+        Ok(Self {
+            handle,
+            original_mode,
+        })
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsEchoGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::SetConsoleMode;
+        unsafe {
+            SetConsoleMode(self.handle, self.original_mode);
+        }
+    }
+}
+
+/// On non-Windows, this is a no-op.
+#[cfg(not(target_os = "windows"))]
+struct WindowsEchoGuard;
+
+#[cfg(not(target_os = "windows"))]
+impl WindowsEchoGuard {
+    fn new() -> io::Result<Self> {
+        Ok(Self)
+    }
 }
 
 #[cfg(test)]

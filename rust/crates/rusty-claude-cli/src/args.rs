@@ -4,9 +4,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
 #[command(
-    name = "rusty-claude-cli",
+    name = "weasley",
     version,
-    about = "Rust Claude CLI prototype"
+    about = "Weasley CLI — your personal coding companion"
 )]
 pub struct Cli {
     #[arg(long, default_value = "claude-3-7-sonnet")]
